@@ -11,6 +11,8 @@ import uvicorn
 from contextlib import asynccontextmanager
 
 from models.ollama_model import OllamaModel
+from models.openai_model import OpenAIModel
+from models.groq_model import GroqModel
 from core.activity_monitor import TerminalActivityMonitor
 from core.shellm import SheLLM
 
@@ -48,6 +50,7 @@ class SessionSummaryResponse(BaseModel):
 class ServerConfig(BaseModel):
     host: str = "localhost"
     port: int = 8000
+    llm_api: str = "ollama"
     ollama_host: str = "http://localhost:11434"
     ollama_model: str = "llama3.1"
     debug: bool = False
@@ -56,10 +59,16 @@ class SheLLMServer:
     def __init__(self, config: ServerConfig):
         self.config = config
         self.activity_monitor = TerminalActivityMonitor()
-        self.ollama_model = OllamaModel(
-            model_name=config.ollama_model,
-            host=config.ollama_host
-        )
+
+        if config.llm_api == 'groq':
+            self.model = GroqModel()
+        elif config.llm_api == 'openai':
+            self.model = OpenAIModel()
+        else:
+            self.model = OllamaModel(
+                model_name=config.ollama_model,
+                host=config.ollama_host
+            )
         self.shellm = None
         self.websocket_connections: List[WebSocket] = []
         
@@ -114,8 +123,8 @@ class SheLLMServer:
                         minutes=request.context_minutes
                     )
                 
-                # Generate response using Ollama
-                response = self.ollama_model.chat_with_context(
+                # Generate response using the selected model
+                response = self.model.chat_with_context(
                     context=context,
                     message=request.message,
                     file_contents=file_contents if file_contents else None

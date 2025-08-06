@@ -36,6 +36,7 @@ def main(llm_api, ollama_host, ollama_model, server_mode, server_host, server_po
         config = ServerConfig(
             host=server_host,
             port=server_port,
+            llm_api=llm_api,
             ollama_host=ollama_host,
             ollama_model=ollama_model
         )

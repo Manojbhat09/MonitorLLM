@@ -1,6 +1,7 @@
 import os
 import logging
 import re
+import shlex
 from datetime import datetime
 from colorama import Fore, Style
 from .commands import change_directory, run_command_with_pty
@@ -15,7 +16,6 @@ logger = logging.getLogger(__name__)
 
 class SheLLM:
     def __init__(self, llm_api, ollama_host="http://localhost:11434", ollama_model="llama3.1"):
-        self.context = ""
         self.history = []
         self.current_process_pid = None
         self.activity_monitor = TerminalActivityMonitor()
@@ -30,11 +30,6 @@ class SheLLM:
         self.ssh_session = None
         logger.info(f"SheLLM initialized with {llm_api} model.")
 
-    def update_context(self, output):
-        """Updates the context with new terminal output."""
-        self.context += output + "\n"
-        logger.debug(f"Updated context: {self.context}")
-
     def execute_system_command(self, command):
         """Executes system commands and captures output."""
         if not command.strip():
@@ -45,6 +40,11 @@ class SheLLM:
         self.activity_monitor.log_command(command)
         
         tokens = command.split()
+
+        # Add command to history, except for the history command itself
+        if tokens and tokens[0] != 'history':
+            self.history.append(command)
+
         if tokens[0] == 'cd':
             old_dir = os.getcwd()
             change_directory(tokens)
@@ -57,7 +57,6 @@ class SheLLM:
             run_interactive_ssh(tokens, self)
         else:
             output = run_command_with_pty(command)
-            self.update_context(output)
             # Log command output
             self.activity_monitor.log_output(output, command)
             
@@ -73,8 +72,8 @@ class SheLLM:
             if suggestion:
                 current_time = datetime.now().strftime('%H:%M:%S')
                 logger.info(f"Execute command: {Fore.RED}{suggestion}{Style.RESET_ALL}")
-                response = input(f"{Fore.RED}[SheLLM]{Style.RESET_ALL} Confirm execution (Y/n/r)").lower()
-                if response == 'y':
+                response = input(f"{Fore.RED}[SheLLM]{Style.RESET_ALL} Confirm execution (Y/n/r) ").lower()
+                if response in ('y', ''):
                     if remote and self.ssh_session:
                         os.write(self.ssh_session, (suggestion + '\n').encode())
                     else:
@@ -84,6 +83,9 @@ class SheLLM:
                     break
                 elif response == 'r':
                     continue
+                else:
+                    logger.info("Invalid choice. Aborting command.")
+                    break
 
     def answer_question(self, question):
         """Answers a question using the language model."""
@@ -124,22 +126,47 @@ class SheLLM:
         return response
 
     def _detect_file_operations(self, command, output):
-        """Detect file operations from command and output."""
-        file_op_patterns = {
-            'create': [r'touch\s+(.+)', r'echo.*>\s*(.+)', r'cat.*>\s*(.+)'],
-            'edit': [r'nano\s+(.+)', r'vim\s+(.+)', r'emacs\s+(.+)', r'code\s+(.+)'],
-            'delete': [r'rm\s+(.+)', r'rmdir\s+(.+)'],
-            'copy': [r'cp\s+\S+\s+(.+)', r'scp\s+\S+\s+(.+)'],
-            'move': [r'mv\s+\S+\s+(.+)']
+        """Detect file operations from command and output using shlex."""
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            # shlex.split can fail on unmatched quotes, fallback to simple split
+            tokens = command.split()
+
+        if not tokens:
+            return
+
+        cmd = tokens[0]
+
+        # Command-based operations
+        op_map = {
+            'touch': 'create', 'mkdir': 'create',
+            'nano': 'edit', 'vim': 'edit', 'vi': 'edit', 'emacs': 'edit', 'code': 'edit',
+            'rm': 'delete', 'rmdir': 'delete',
+            'cp': 'copy', 'scp': 'copy',
+            'mv': 'move', 'rename': 'move',
         }
+
+        if cmd in op_map:
+            operation = op_map[cmd]
+            args = tokens[1:]
+
+            if cmd in ['cp', 'scp', 'mv', 'rename']:
+                if args:
+                    # For copy/move, the last argument is the destination file/dir
+                    self.activity_monitor.log_file_operation(operation, args[-1])
+            else:
+                # For touch, rm, etc., all non-option args are files
+                for arg in args:
+                    if not arg.startswith('-'):
+                        self.activity_monitor.log_file_operation(operation, arg)
         
-        for operation, patterns in file_op_patterns.items():
-            for pattern in patterns:
-                matches = re.findall(pattern, command)
-                for match in matches:
-                    # Clean up the filepath
-                    filepath = match.strip().split()[0]  # Take first part if multiple files
-                    self.activity_monitor.log_file_operation(operation, filepath)
+        # Redirection-based operations (create/overwrite)
+        for i, token in enumerate(tokens):
+            if token in ('>', '>>'):
+                if i + 1 < len(tokens):
+                    filepath = tokens[i+1]
+                    self.activity_monitor.log_file_operation('create', filepath)
 
     def get_session_summary(self):
         """Get session summary from activity monitor."""
